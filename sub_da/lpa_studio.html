@@ -168,6 +168,21 @@
         </div>
       </div>
 
+      <div class="bg-white rounded-2xl border border-indigo-200 shadow-sm p-5">
+        <h2 class="text-sm font-bold text-slate-900 mb-2">프로젝트에서 데이터 가져오기</h2>
+        <p class="text-xs text-slate-500 mb-3">메인 앱에서 이 브라우저에 저장한 프로젝트의 데이터와 선택 변수를 가져옵니다. 항목묶음 열도 포함됩니다.</p>
+        <label for="main-project-select" class="block text-xs font-medium text-slate-600 mb-1.5">저장된 프로젝트</label>
+        <div class="flex flex-wrap gap-2">
+          <select id="main-project-select" class="flex-1 min-w-0 rounded-xl border border-slate-300 px-3 py-2 text-xs"><option value="">프로젝트 목록을 불러오는 중...</option></select>
+          <button type="button" onclick="refreshMainProjectList()" class="px-3 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold">목록 새로고침</button>
+          <button type="button" onclick="loadMainProjectData()" class="px-3 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold">프로젝트 데이터 가져오기</button>
+          <button type="button" onclick="document.getElementById('main-project-file').click()" class="px-3 py-2 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-bold">.lpa 파일에서 가져오기</button>
+          <input id="main-project-file" type="file" accept=".lpa,application/json" class="hidden" onchange="loadMainProjectFile(event)" />
+        </div>
+        <p id="main-project-status" role="status" class="text-xs text-slate-500 mt-3"></p>
+        <p class="text-[11px] text-slate-400 mt-2">현재 데이터가 선택한 프로젝트 데이터로 바뀝니다. 다른 브라우저나 주소에 저장한 프로젝트는 메인 앱에서 .lpa로 내보낸 후 가져오세요.</p>
+      </div>
+
       <!-- IndexedDB Local Vault (Saved Excel/CSV Files & Google Sheet URLs) -->
       <div id="indexeddb-vault-section" class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5">
         <div onclick="toggleIDBVault()" class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 cursor-pointer select-none">
@@ -1967,6 +1982,109 @@
     // -------------------------------------------------------------------------
     // 4. DATASET INITIALIZATION, PREVIEW & INDICATOR SELECTION
     // -------------------------------------------------------------------------
+    // Read the main app's project store without modifying its saved projects.
+    function openMainProjectDB() {
+      return new Promise((resolve, reject) => {
+        const request = indexedDB.open('lpa_projects_db', 1);
+        request.onupgradeneeded = () => {
+          const store = request.result.createObjectStore('projects', {keyPath:'id'});
+          store.createIndex('summary', ['updatedAt','name']);
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error || new Error('프로젝트 저장소를 열지 못했습니다.'));
+        request.onblocked = () => reject(new Error('다른 창의 저장 작업을 마친 뒤 다시 시도하세요.'));
+      });
+    }
+    async function readMainProjects(id = null) {
+      const db = await openMainProjectDB();
+      return new Promise((resolve, reject) => {
+        let tx, request;
+        const records = [];
+        try {
+          tx = db.transaction('projects', 'readonly');
+          const store = tx.objectStore('projects');
+          if (id !== null) request = store.get(id);
+          else {
+            request = store.index('summary').openKeyCursor(null, 'prev');
+            request.onsuccess = () => {
+              const cursor = request.result;
+              if (cursor) { records.push({id:cursor.primaryKey, name:cursor.key[1], updatedAt:cursor.key[0]}); cursor.continue(); }
+            };
+          }
+        } catch (error) { db.close(); reject(error); return; }
+        tx.oncomplete = () => { db.close(); resolve(id === null ? records : request.result); };
+        tx.onerror = tx.onabort = () => { db.close(); reject(tx.error || new Error('프로젝트를 읽지 못했습니다.')); };
+      });
+    }
+    function setMainProjectStatus(message) { document.getElementById('main-project-status').textContent = message; }
+    async function refreshMainProjectList() {
+      const select = document.getElementById('main-project-select');
+      const previous = select.value;
+      try {
+        const records = await readMainProjects();
+        select.replaceChildren();
+        const placeholder = document.createElement('option'); placeholder.value = '';
+        placeholder.textContent = records.length ? '저장된 프로젝트를 선택하세요' : '저장된 프로젝트가 없습니다';
+        select.appendChild(placeholder);
+        for (const record of records) {
+          const option = document.createElement('option'); option.value = record.id;
+          option.textContent = `${record.name} · ${new Date(record.updatedAt).toLocaleString('ko-KR')}`;
+          select.appendChild(option);
+        }
+        select.value = records.some(record => record.id === previous) ? previous : '';
+        setMainProjectStatus(records.length ? `${records.length}개 프로젝트를 찾았습니다.` : '메인 앱에서 프로젝트를 브라우저에 저장하거나 .lpa 파일을 가져오세요.');
+      } catch (error) { setMainProjectStatus('목록 불러오기 실패: ' + error.message + ' .lpa 파일에서도 가져올 수 있습니다.'); }
+    }
+    function importMainProjectData(project) {
+      if (AppState.isRunning) throw new Error('진행 중인 분석이 끝난 뒤 데이터를 가져오세요.');
+      const bad = () => { throw new Error('유효한 LPA 프로젝트 데이터가 아니거나 지원하지 않는 버전입니다.'); };
+      if (!project || project.format !== 'LPA_PROJECT' || project.version !== 1 || typeof project.name !== 'string' ||
+          !Array.isArray(project.headers) || !project.headers.length ||
+          project.headers.some(h => typeof h !== 'string' || !h.trim() || ['__proto__','constructor','prototype'].includes(h)) ||
+          new Set(project.headers).size !== project.headers.length || !Array.isArray(project.data)) bad();
+      if (!project.data.length) throw new Error('이 프로젝트에는 저장된 데이터가 없습니다.');
+      const rows = project.data.map(row => {
+        if (!row || typeof row !== 'object' || Array.isArray(row)) bad();
+        const copy = {};
+        for (const col of project.headers) {
+          const value = Object.hasOwn(row, col) ? row[col] : null;
+          if (value !== null && !['string','number','boolean'].includes(typeof value) || typeof value === 'number' && !Number.isFinite(value)) bad();
+          copy[col] = value;
+        }
+        return copy;
+      });
+      const selected = Array.isArray(project.checked) ? project.checked : project.selectedVars;
+      if (selected !== undefined && (!Array.isArray(selected) || selected.some(col => typeof col !== 'string' || !project.headers.includes(col)))) bad();
+      // Validate everything before replacing the current dataset. Results and AI settings stay independent.
+      AppState.excelWorkbook = null;
+      AppState.excelFileName = '';
+      initializeLoadedDataset(rows, `프로젝트: ${project.name}`, [...project.headers]);
+      if (Array.isArray(selected)) {
+        AppState.selectedIndicators = [...new Set(selected)].filter(col => AppState.numericColumns.includes(col) && col !== AppState.idColumn);
+        renderIndicatorCheckboxes();
+      }
+      switchTab(1);
+      const message = `“${project.name}” 데이터 ${rows.length}행 · ${project.headers.length}열을 가져왔습니다.`;
+      setMainProjectStatus(message);
+      showToast(message, 'success');
+    }
+    async function loadMainProjectData() {
+      try {
+        const id = document.getElementById('main-project-select').value;
+        if (!id) throw new Error('데이터를 가져올 프로젝트를 선택하세요.');
+        const record = await readMainProjects(id);
+        if (!record) throw new Error('프로젝트를 찾지 못했습니다. 목록을 새로고침해 주세요.');
+        importMainProjectData(record.project);
+      } catch (error) { setMainProjectStatus('가져오기 실패: ' + error.message); }
+    }
+    async function loadMainProjectFile(event) {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      try { importMainProjectData(JSON.parse(await file.text())); }
+      catch (error) { setMainProjectStatus('파일 가져오기 실패: ' + error.message); }
+      finally { event.target.value = ''; }
+    }
+
     function initializeLoadedDataset(rows, sourceName, providedCols = null) {
       if (!rows || rows.length === 0) {
         showToast('불러온 데이터에 행이 없습니다.', 'error');
@@ -4430,6 +4548,7 @@
 
       // Load IndexedDB vault summary badge
       renderIDBVault();
+      refreshMainProjectList();
     });
   </script>
 

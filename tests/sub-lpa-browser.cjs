@@ -10,7 +10,7 @@ class CDP {
   constructor(ws) {this.ws=ws;this.id=0;this.pending=new Map();ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const p=this.pending.get(m.id);this.pending.delete(m.id);m.error?p.reject(Error(m.error.message)):p.resolve(m.result);}};}
   static async connect(url) {const ws=new WebSocket(url);await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});return new CDP(ws);}
   send(method,params={}) {return new Promise((resolve,reject)=>{const id=++this.id;this.pending.set(id,{resolve,reject});this.ws.send(JSON.stringify({id,method,params}));});}
-  async eval(expression) {const r=await this.send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true,userGesture:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.text);return r.result.value;}
+  async eval(expression) {const r=await this.send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true,userGesture:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);return r.result.value;}
 }
 let chrome, server;const sockets=[];
 (async()=>{
@@ -28,6 +28,30 @@ let chrome, server;const sockets=[];
     const childTarget=await until(async()=>(await targets()).find(t=>t.url.includes('sub_da/lpa_studio.html')));
     const child=await CDP.connect(childTarget.webSocketDebuggerUrl);sockets.push(child);
     await until(()=>child.eval("document.readyState==='complete' && typeof openSharedAISettings==='function'"));
+    if (url.startsWith('http:')) {
+      await main.eval(`(async()=>{HEADERS=['ID','score','parcel'];DATA=[{ID:'A',score:1,parcel:2},{ID:'B',score:2,parcel:3},{ID:'C',score:3,parcel:4},{ID:'D',score:null,parcel:5}];
+        window.importFixture=projectSnapshot();importFixture.id='sub-import-fixture';importFixture.name='가져오기 <test>';importFixture.checked=['parcel'];importFixture.parcels=['parcel'];
+        await projectDBRequest('readwrite',store=>store.put({id:importFixture.id,name:importFixture.name,updatedAt:importFixture.savedAt,project:importFixture}));})()`);
+      await child.eval("(async()=>{await refreshMainProjectList();document.getElementById('main-project-select').value='sub-import-fixture';document.querySelector('[onclick=\"loadMainProjectData()\"]').click()})()");
+      await until(()=>child.eval("AppState.sourceName==='프로젝트: 가져오기 <test>'"));
+      assert.equal(await child.eval('AppState.rawRows.length'),4);
+      assert.deepEqual(await child.eval('AppState.columns'),['ID','score','parcel']);
+      assert.deepEqual(await child.eval('AppState.selectedIndicators'),['parcel']);
+      assert.equal(await child.eval('AppState.rawRows[3].score'),null);
+      assert.equal(await main.eval("(async()=>JSON.stringify((await projectDBRequest('readonly',store=>store.get(importFixture.id))).project)===JSON.stringify(importFixture))()"),true);
+      console.log('PASS: saved project list, dataset/parcel columns, selected variables, missing values, source unchanged');
+    }
+    await child.eval(`(async()=>{const fixture={format:'LPA_PROJECT',version:1,name:'파일 가져오기',headers:['ID','x'],data:[{ID:1,x:3},{ID:2,x:4},{ID:3,x:5}],checked:['x']};
+      const file=new File([JSON.stringify(fixture)],'fixture.lpa',{type:'application/json'});
+      await loadMainProjectFile({target:{files:[file],value:'fixture.lpa'}});})()`);
+    assert.equal(await child.eval('AppState.rawRows.length'),3);
+    assert.equal(await child.eval('AppState.sourceName'),'프로젝트: 파일 가져오기');
+    assert.equal(await child.eval(`const before=JSON.stringify(AppState.rawRows);let rejected=0;
+      for(const bad of [{format:'OTHER',version:1},{format:'LPA_PROJECT',version:1,name:'empty',headers:['x'],data:[]},{format:'LPA_PROJECT',version:1,name:'bad',headers:['__proto__'],data:[{}]}]){try{importMainProjectData(bad)}catch{rejected++}}
+      rejected===3 && before===JSON.stringify(AppState.rawRows)`),true);
+    await child.eval('AppState.isRunning=true');
+    assert.equal(await child.eval(`let blocked=false;try{importMainProjectData({})}catch(e){blocked=e.message.includes('분석')}AppState.isRunning=false;blocked`),true);
+    console.log('PASS: .lpa file import, invalid/empty/unsafe data preserves dataset, active analysis protected');
     await child.eval('openSharedAISettings()');
     assert.equal(await child.eval("document.getElementById('shared-ai-settings').open"),true);
     assert.equal(await child.eval("document.getElementById('shared-lmstudioModel').value"),'shared-fixture');
