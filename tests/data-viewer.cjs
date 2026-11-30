@@ -1,0 +1,24 @@
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
+function node(tag='div') {return {tag,children:[],events:{},value:'',style:{},textContent:'',appendChild(c){this.children.push(c)},replaceChildren(){this.children=[]},addEventListener(name,fn){this.events[name]=fn}};}
+const ids=new Map();const get=id=>{if(!ids.has(id))ids.set(id,node());return ids.get(id)};
+get('columns').value='all';get('pageSize').value='100';
+const doc={open(){},write(markup){this.markup=markup},close(){},getElementById:get,createElement:node,addEventListener(){}};
+let blocked=false,saved;
+const popup={document:doc,focus(){},close(){this.closed=true},open(url){this.url=url}};
+const ctx=vm.createContext({document:doc,console,URL,window:{open(){return blocked?null:popup}},XLSX:{utils:{book_new:()=>({Sheets:{}}),aoa_to_sheet:rows=>rows,book_append_sheet(wb,rows,name){wb.Sheets[name]=rows}},writeFile(wb){saved=wb}}});
+const source=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8').match(/<script>\s*([\s\S]*?)<\/script>/)[1];
+vm.runInContext(source,ctx);
+const run=code=>vm.runInContext(code,ctx);
+run(`getSelectedVars=()=>['묶음'];HEADERS=['원문항','문자','묶음'];DATA=Array.from({length:205},(_,i)=>({'원문항':i,'문자':i===0?'<img src=x onerror=alert(1)>':'일반 값','묶음':i/2}));PARCEL_VARS.add('묶음');openLoadedDataViewer();`);
+const table=()=>get('dataGrid'),rows=()=>table().children[1].children;
+assert.equal(rows().length,100);assert.equal(rows()[0].children[2].textContent,'<img src=x onerror=alert(1)>');
+assert.match(get('page').textContent,/1 \/ 3/);get('next').onclick();assert.equal(rows()[0].children[0].textContent,'101');get('next').onclick();assert.equal(rows().length,5);
+get('columns').value='parcel';get('columns').events.change();assert.equal(table().children[0].children[0].children.length,2);assert.equal(table().children[0].children[0].children[1].className,'parcel');
+get('search').value='102';get('search').events.input();assert.equal(rows().length,1);assert.equal(rows()[0].children[1].textContent,'102');
+get('save').onclick();assert.equal(saved.Sheets.Data.length,206);assert.equal(saved.Sheets.Data[1][1],'<img src=x onerror=alert(1)>');
+assert.equal(get('google').disabled,true);
+run("DATA_SOURCE={type:'googleSheet',url:'https://docs.google.com/spreadsheets/d/loaded/edit',sheetName:''};DATA.push({'原':1,'원문항':999,'문자':'새 값','묶음':999})");
+get('refresh').onclick();assert.match(get('summary').textContent,/206행/);get('google').onclick();assert.equal(popup.url,'https://docs.google.com/spreadsheets/d/loaded/edit');
+get('close').onclick();assert.equal(popup.closed,true);
+blocked=true;run('openLoadedDataViewer()');assert.match(get('parcelSaveStatus').textContent,/새 창이 차단/);
+console.log('PASS: popup grid, pagination, parcel filtering, value search, snapshot XLSX export, source link, refresh, safe cell rendering and popup-blocked feedback (DOM mocks)');
