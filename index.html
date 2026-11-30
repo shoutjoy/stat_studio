@@ -126,6 +126,11 @@
   #fitTable tbody tr { cursor:pointer; }
   #fitTable tbody tr.fit-selected { background:rgba(99,102,241,.22); }
   #fitTable tbody tr:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  #covarianceBICTable tr.bic-selected { background:rgba(99,102,241,.22); }
+  #covarianceBICTable tbody th { position:static; background:transparent; }
+  #covarianceBICTable td.bic-minimum { color:#6ee7b7; font-weight:700; }
+  #covarianceBICTable button { color:inherit; font:inherit; background:none; border:0; padding:2px; cursor:pointer; }
+  #covarianceBICTable button:focus-visible { outline:2px solid var(--accent); }
   .chart-box { position: relative; height: 340px; margin: 12px 0; }
   .modal-overlay {
     display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.7);
@@ -656,6 +661,12 @@
   <!-- 4. 적합도 -->
   <div class="card" id="fitSection" style="display:none;">
     <h2>4. 모델 적합도 및 프로파일 수 탐색</h2>
+    <h3>공분산 구조별 잠재집단 수 탐색(BIC 기준)</h3>
+    <p class="helper">BIC는 낮을수록 좋습니다. 각 k의 최저 BIC를 녹색으로 표시합니다. 선택한 k는 행 배경과 그래프 점선으로 표시하며, 값이나 그래프의 점을 누르면 해당 모형을 선택합니다. —는 계산 결과 없음, †는 미수렴입니다.</p>
+    <div class="helper" id="covarianceBICSummary" aria-live="polite"></div>
+    <div class="table-wrap"><table id="covarianceBICTable" aria-label="공분산 구조별 잠재집단 수 BIC 비교"></table></div>
+    <button class="btn btn-sm" onclick="saveChartPNG(covarianceBICChartInstance,'covariance-bic-exploration')">💾 공분산 구조별 BIC 그래프 PNG 저장</button>
+    <div class="chart-box"><canvas id="covarianceBICChart" role="img" aria-label="공분산 구조별 잠재집단 수에 따른 BIC 비교"></canvas></div>
     <h3>잠재프로파일 수(k)별 모형 적합도 점검표</h3>
     <div class="fit-toolbar">
       <div id="fitModelTabs" class="fit-model-tabs" role="group" aria-label="적합도 모형 선택"></div>
@@ -1170,6 +1181,7 @@ function restoreProject(raw) {
   if (FIT_RESULTS.length) {renderFitTable();renderFitChart();renderProfileSection();switchProfileView(profileViewMode);}
   else {
     if (fitChartInstance) {fitChartInstance.destroy();fitChartInstance=null;}
+    if (covarianceBICChartInstance) {covarianceBICChartInstance.destroy();covarianceBICChartInstance=null;}
     profileChartInstances.forEach(chart=>chart.destroy());profileChartInstances=[];
     if(combinedChartInstance) {combinedChartInstance.destroy();combinedChartInstance=null;}
   }
@@ -3732,6 +3744,7 @@ function showSelectedProfile() {
   if (SELECTED_RESULT) document.getElementById('profileSection').scrollIntoView({behavior:'smooth', block:'start'});
 }
 function renderFitTable() {
+  renderCovarianceBICTable();
   const models = [...new Set(FIT_RESULTS.map(r => r.model))].sort();
   if (!models.includes(FIT_MODEL)) FIT_MODEL = BEST_RESULT?.model || models[0];
   document.getElementById('fitModelTabs').innerHTML = models.map(model =>
@@ -3756,7 +3769,60 @@ function renderFitTable() {
   renderGeneralFitReport();
 }
 let fitChartInstance = null;
+let covarianceBICChartInstance = null;
+function covarianceBICComparison() {
+  const models = [...new Set(FIT_RESULTS.map(r => r.model))].sort();
+  const counts = [...new Set(FIT_RESULTS.map(r => r.k))].sort((a,b) => a-b);
+  const rows = counts.map(k => {
+    const fits = models.map(model => FIT_RESULTS.find(r => r.model === model && r.k === k && Number.isFinite(r.BIC)) || null);
+    const minimum = Math.min(...fits.filter(Boolean).map(r => r.BIC));
+    return {k, fits, best:fits.filter(r => r && r.BIC === minimum)};
+  });
+  return {models, rows};
+}
+function renderCovarianceBICTable() {
+  const {models, rows} = covarianceBICComparison();
+  const selected = rows.find(row => row.k === SELECTED_RESULT?.k);
+  const summary = selected?.best.length
+    ? `선택 k=${selected.k} · 이 k의 최저 BIC: ${selected.best.map(r => r.model).join(', ')} (${selected.best[0].BIC.toFixed(2)})` : '';
+  document.getElementById('covarianceBICSummary').textContent = summary + (BEST_RESULT ? ` | 전체 최저 BIC: ${BEST_RESULT.model} · k=${BEST_RESULT.k} (${BEST_RESULT.BIC.toFixed(2)})` : '');
+  document.getElementById('covarianceBICTable').innerHTML = `<thead><tr><th scope="col">잠재집단 수 (k)</th>${models.map(model => `<th scope="col">${escapeHtml(model)}</th>`).join('')}<th scope="col">k별 최저 BIC</th><th scope="col">k별 추천 구조</th></tr></thead><tbody>` + rows.map(row =>
+    `<tr class="${row.k === SELECTED_RESULT?.k ? 'bic-selected' : ''}"><th scope="row">${row.k === SELECTED_RESULT?.k ? '▶ ' : ''}${row.k}</th>` + row.fits.map(r =>
+      !r ? '<td>—</td>' : `<td class="${row.best.includes(r) ? 'bic-minimum' : ''}"><button type="button" aria-label="${escapeHtml(r.model)}, k=${r.k}, BIC=${r.BIC.toFixed(2)}${!r.converged ? ', 미수렴' : ''} 선택" onclick="selectFitResult('${r.model}',${r.k})">${r.BIC.toFixed(2)}${!r.converged ? ' †' : ''}${r === BEST_RESULT ? ' <span class="badge badge-best">BEST</span>' : ''}</button></td>`).join('') +
+      `<td>${row.best.length ? row.best[0].BIC.toFixed(2) : '—'}</td><td>${row.best.map(r => escapeHtml(r.model)+(!r.converged ? ' †' : '')).join(', ') || '—'}</td></tr>`).join('') + '</tbody>';
+}
+function renderCovarianceBICChart() {
+  if (covarianceBICChartInstance) covarianceBICChartInstance.destroy();
+  const {models, rows} = covarianceBICComparison();
+  const selectedK = SELECTED_RESULT?.k;
+  const selectedBest = rows.find(row => row.k === selectedK)?.best || [];
+  covarianceBICChartInstance = new Chart(document.getElementById('covarianceBICChart').getContext('2d'), {
+    type:'line',
+    data:{labels:rows.map(row => `k=${row.k}`), datasets:models.map((model,i) => {
+      const color = `hsl(${i * 360 / models.length}, 70%, 60%)`;
+      return {label:model, data:rows.map(row => row.fits[i]?.BIC ?? null), borderColor:color, backgroundColor:color,
+        borderWidth:2, pointRadius:rows.map(row => row.k === selectedK ? 6 : 3), tension:0, spanGaps:false};
+    })},
+    plugins:[{id:'selectedProfileCount', afterDraw(chart) {
+      const index = rows.findIndex(row => row.k === selectedK);
+      if (index < 0 || !chart.chartArea) return;
+      const {ctx,chartArea,scales} = chart, x = scales.x.getPixelForValue(index);
+      ctx.save(); ctx.strokeStyle='#fb7185'; ctx.lineWidth=1.5; ctx.setLineDash([6,4]);
+      ctx.beginPath(); ctx.moveTo(x,chartArea.top); ctx.lineTo(x,chartArea.bottom); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle='#fb7185'; ctx.textAlign=x > (chartArea.left+chartArea.right)/2 ? 'right' : 'left';
+      ctx.fillText(`선택 k=${selectedK}`,x,chartArea.top+12); ctx.restore();
+    }}],
+    options:{responsive:true, maintainAspectRatio:false,
+      onClick(event,elements) {if (elements.length) {const {datasetIndex,index}=elements[0]; selectFitResult(models[datasetIndex],rows[index].k);}},
+      plugins:{subtitle:{display:selectedBest.length > 0, text:selectedBest.length ? `선택 k=${selectedK}의 최저 BIC: ${selectedBest.map(r => r.model).join(', ')} · ${selectedBest[0].BIC.toFixed(2)}` : '',color:'#6ee7b7',padding:8},
+        legend:{labels:{color:'#94a3b8',font:{size:10}}},tooltip:{mode:'index',intersect:false,
+        callbacks:{label(context) {const r=rows[context.dataIndex].fits[context.datasetIndex]; return `${context.dataset.label}: ${r ? r.BIC.toFixed(2)+(!r.converged ? ' (미수렴)' : '') : '결과 없음'}`;}}}},
+      scales:{x:{title:{display:true,text:'잠재집단 수 (k)',color:'#94a3b8'},ticks:{color:'#94a3b8'},grid:{color:'#334155'}},
+        y:{title:{display:true,text:'BIC (낮을수록 좋음)',color:'#94a3b8'},ticks:{color:'#94a3b8'},grid:{color:'#334155'}}}}
+  });
+}
 function renderFitChart() {
+  renderCovarianceBICChart();
   const ctx = document.getElementById('fitChart').getContext('2d');
   if (fitChartInstance) fitChartInstance.destroy();
   const models = [...new Set(FIT_RESULTS.map(r => r.model))].sort();
@@ -4560,6 +4626,17 @@ function safeReportMarkdown(md) {
   });
   return doc.body.innerHTML;
 }
+function reportDistributionShape(values) {
+  const n=values.length;
+  if(n<3)return {skewness:null,kurtosis:null};
+  const mean=values.reduce((sum,x)=>sum+x,0)/n;
+  const sd=Math.sqrt(values.reduce((sum,x)=>sum+(x-mean)**2,0)/(n-1));
+  if(!(sd>0)||!Number.isFinite(sd))return {skewness:null,kurtosis:null};
+  const z=values.map(x=>(x-mean)/sd);
+  const skewness=n/((n-1)*(n-2))*z.reduce((sum,x)=>sum+x**3,0);
+  const kurtosis=n>3?n*(n+1)/((n-1)*(n-2)*(n-3))*z.reduce((sum,x)=>sum+x**4,0)-3*(n-1)**2/((n-2)*(n-3)):null;
+  return {skewness:Number.isFinite(skewness)?skewness:null,kurtosis:Number.isFinite(kurtosis)?kurtosis:null};
+}
 function buildResultReport() {
   const title=(document.getElementById('projectName').value||'새 프로젝트')+' · 잠재프로파일분석 결과보고서';
   const updated=new Date().toLocaleString('ko-KR');
@@ -4571,8 +4648,10 @@ function buildResultReport() {
   const stats=selected.map(name=>{const v=DATA.map(row=>numericValue(row[name])).filter(x=>x!==null), n=v.length;
     const mean=n?v.reduce((a,b)=>a+b,0)/n:null, sd=n>1?Math.sqrt(v.reduce((s,x)=>s+(x-mean)**2,0)/(n-1)):null;
     const f=x=>x===null?'—':x.toFixed(3);
-    return [name,n,DATA.length-n,f(mean),f(sd)];});
-  if(stats.length) parts.push('### 선택 변수 기술통계',reportTable(['변수','유효 N','결측 N','평균','표본 SD'],stats));
+    const shape=reportDistributionShape(v);
+    return [name,n,DATA.length-n,f(mean),f(sd),f(shape.skewness),f(shape.kurtosis)];});
+  if(stats.length) parts.push('### 선택 변수 기술통계',reportTable(['변수','유효 N','결측 N','평균','표본 SD','왜도','첨도 (초과)'],stats),
+    '왜도와 첨도는 표본 크기를 보정한 값입니다. 첨도는 정규분포 기준 0인 초과첨도입니다. 결측치는 변수별로 제외하며, 왜도는 유효 N ≥ 3, 첨도는 유효 N ≥ 4일 때 산출합니다. 상수 변수 또는 표본 수가 부족한 경우 —로 표시합니다.');
   parts.push('## 2. 현재 분석 설정',reportTable(['항목','값'],[
     ['프로파일 수 범위',document.getElementById('kMin').value+' ~ '+document.getElementById('kMax').value],
     ['탐색 모형',[...document.querySelectorAll('#modelChecks input:checked')].map(el=>el.value).join(', ')],

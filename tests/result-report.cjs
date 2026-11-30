@@ -14,6 +14,14 @@ const ctx=vm.createContext({console,Blob,Date,clearTimeout(){},setTimeout(fn){ti
     addEventListener(name,fn){callbacks[name]=fn},createElement:()=>({getContext:()=>drawing,toDataURL:()=>'data:image/png;base64,iVBORw0KGgo='})}});
 vm.runInContext(html.match(/<script>\s*([\s\S]*?)<\/script>/)[1],ctx);
 const run=code=>vm.runInContext(code,ctx);
+const symmetric=run('reportDistributionShape([1,2,3,4,5])');
+assert.ok(Math.abs(symmetric.skewness)<1e-12);assert.ok(Math.abs(symmetric.kurtosis+1.2)<1e-12);
+const asymmetric=run('reportDistributionShape([1,1,2,4])');
+assert.ok(Math.abs(asymmetric.skewness-Math.sqrt(2))<1e-12);assert.ok(Math.abs(asymmetric.kurtosis-1.5)<1e-12);
+for(const values of ['[]','[1]','[1,2]','[2,2,2,2]']){
+  const shape=run('reportDistributionShape('+values+')');assert.equal(shape.skewness,null);assert.equal(shape.kurtosis,null);
+}
+assert.equal(run('reportDistributionShape([1,2,3]).kurtosis'),null);
 // DOMParser/Markdown rendering are browser responsibilities, kept explicit here.
 run(`safeReportMarkdown=md=>'<article>'+escapeHtml(md)+'</article>';
   getSelectedVars=()=>SELECTED_VARS.slice(); downloadBlob=(blob,name)=>{savedBlob=blob;savedName=name;};`);
@@ -31,6 +39,8 @@ element('aiFitResult-source').textContent='最新 AI 해석';element('aiFitResul
 report=run('buildResultReport()');
 assert.match(report.md,/전체 모형 적합도/);assert.match(report.md,/프로파일별 평균표/);
 assert.match(report.md,/最新 AI 해석/);assert.doesNotMatch(report.md,/부록 · 현재 전체 데이터|\| 3 \|  \| 6 \|/);
+assert.ok(report.md.includes('| 표본 SD | 왜도 | 첨도 (초과) |'));
+assert.ok(report.md.includes('| y | 3 | 0 | 4.000 | 2.000 | 0.000 | — |'));
 assert.equal((report.md.match(/!\[.*?\]\[lpa-report-figure-\d+\]/g)||[]).length,3);
 assert.equal((report.md.match(/\[lpa-report-figure-\d+\]: data:image\/png;base64,/g)||[]).length,3);
 assert.ok(draws>20,'graphs actually draw into the canvas');
@@ -90,6 +100,7 @@ element('resultReportSection').hidden=true;observer([{target:{closest:()=>false}
     assert.ok(name.endsWith('.'+format));assert.match(text,/변경된 제목/);assert.match(text,/data:image\/png;base64,/);
     assert.doesNotMatch(text,/부록 · 현재 전체 데이터|\| 1 \| 100 \| 2 \|/);
     assert.match(text,/5\. 공변량 분석/);
+    assert.ok(text.includes('왜도')&&text.includes('첨도 (초과)'));
     for(const name of ['gender','age'])assert.ok(text.includes('개별 · '+name));
     if(format==='md')assert.ok(text.indexOf('## 5. 공변량 분석')<text.indexOf('data:image/'));
     assert.match(blob.type,format==='md'?/text\/markdown/:/text\/html/);
