@@ -15,6 +15,7 @@ COVARIATE_RESULT={rows:[{B:.2,se:.1,p:.045,OR:1.22}],prepared:{}};`);
 el('generalCovariateReport-source').textContent='APA 공변량 결과';
 async function main(){
   for(const [expression,id] of [
+    ["generateAIAnalysis('covarianceBIC')",'aiCovarianceBICResult'],
     ["generateAIAnalysis('fit')",'aiFitResult'],["generateAIAnalysis('fitAPA')",'aiFitResult'],
     ["generateAIAnalysis('profile')",'aiProfileResult'],["generateAIAnalysis('profileAPA')",'aiProfileResult'],
     ['generateCovariateAIReport()','aiCovariateResult'],['generateRCode()','rCodeResult']
@@ -35,6 +36,11 @@ async function main(){
   const old=run("generateAIAnalysis('fit')"),oldRequest=pending.at(-1),fresh=run("generateAIAnalysis('fitAPA')"),newRequest=pending.at(-1);
   assert.equal(oldRequest.signal.aborted,true);oldRequest.resolve('old');newRequest.resolve('new');await Promise.all([old,fresh]);
   assert.equal(el('aiFitResult-source').textContent,'new');
+  const bic=run("generateAIAnalysis('covarianceBIC')"),bicRequest=pending.at(-1);
+  assert.match(bicRequest.prompt,/研究|研究者|연구자 설정 k=2/);
+  assert.match(bicRequest.prompt,/프로파일 수별 가장 적절한 공분산 구조/);
+  run('SELECTED_RESULT={...SELECTED_RESULT,k:3}');bicRequest.resolve('stale BIC analysis');await bic;
+  assert.notEqual(el('aiCovarianceBICResult-source').textContent,'stale BIC analysis');
   run("callAI=async()=>{throw new Error('provider offline')}");await run("generateAIAnalysis('profileAPA')");
   assert.match(el('aiProfileResult-progress-label').textContent,/생성 실패/);assert.equal(timers.size,0);
   assert.equal(run('AI_GENERATION_JOBS.size'),0);

@@ -22,6 +22,12 @@ for(const values of ['[]','[1]','[1,2]','[2,2,2,2]']){
   const shape=run('reportDistributionShape('+values+')');assert.equal(shape.skewness,null);assert.equal(shape.kurtosis,null);
 }
 assert.equal(run('reportDistributionShape([1,2,3]).kurtosis'),null);
+run(`DATA=[{x:1},{x:1},{x:2},{x:4},{x:null}];COLUMN_INFO.x=analyzeColumn('x');renderSelectedStats(['x']);`);
+assert.match(element('selectedStatsTable').innerHTML,/<th>왜도<\/th><th>첨도 \(초과\)<\/th>/);
+assert.match(element('selectedStatsTable').innerHTML,/<td>1\.41<\/td>\s*<td>1\.50<\/td>/);
+run(`DATA=[{x:2},{x:2},{x:2},{x:2}];COLUMN_INFO.x=analyzeColumn('x');renderSelectedStats(['x']);`);
+assert.doesNotMatch(element('selectedStatsTable').innerHTML,/NaN|Infinity/);
+run('DATA=[];COLUMN_INFO={}');
 // DOMParser/Markdown rendering are browser responsibilities, kept explicit here.
 run(`safeReportMarkdown=md=>'<article>'+escapeHtml(md)+'</article>';
   getSelectedVars=()=>SELECTED_VARS.slice(); downloadBlob=(blob,name)=>{savedBlob=blob;savedName=name;};`);
