@@ -3,6 +3,9 @@ import base64
 import importlib.util
 from pathlib import Path
 import re
+from build_sample_data import build
+
+build()
 
 root = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('local_ai_server', root / 'local_ai_server.py')
